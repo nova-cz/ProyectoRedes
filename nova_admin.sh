@@ -971,12 +971,28 @@ dump_restaurar() {
 }
 
 listar_respaldos() {
-    local carpeta
+    local carpeta d n t
     carpeta=$(entrada "Respaldos" "Carpeta de respaldos:" "$DIR_RESPALDOS") || return
-    { printf "%-10s %-17s %s\n" TAMAÑO FECHA ARCHIVO; printf '%.0s─' {1..90}; echo
-      find "$carpeta" -type f \( -name '*.tar.gz' -o -name '*.tar.bz2' -o -name '*.dump' -o -name '*.xfsdump' \) \
-          -printf '%T@ %s %p\n' 2>/dev/null | sort -rn | while read -r _ s p; do
-              printf "%-10s %-17s %s\n" "$(tam "$s")" "$(date -r "$p" '+%d/%m/%Y %H:%M')" "${p#"$carpeta"/}"; done
+    {
+        echo "── Archivos: tar.gz, tar.bz2, dump, xfsdump ──"
+        printf "%-10s %-17s %s\n" TAMAÑO FECHA ARCHIVO; printf '%.0s─' {1..90}; echo
+        find "$carpeta" -type f \( -name '*.tar.gz' -o -name '*.tar.bz2' -o -name '*.dump' -o -name '*.xfsdump' \) \
+            -printf '%T@ %s %p\n' 2>/dev/null | sort -rn | while read -r _ s p; do
+                printf "%-10s %-17s %s\n" "$(tam "$s")" "$(date -r "$p" '+%d/%m/%Y %H:%M')" "${p#"$carpeta"/}"; done
+        echo
+        # rsync no crea un archivo sino una carpeta espejo: se listan las carpetas dentro de <carpeta>/rsync
+        echo "── Sincronizaciones rsync (carpetas espejo) ──"
+        printf "%-10s %-17s %-9s %s\n" TAMAÑO "ÚLTIMA SYNC" ARCHIVOS CARPETA; printf '%.0s─' {1..90}; echo
+        n=0
+        for d in "$carpeta"/rsync/*/; do
+            [[ -d $d ]] || continue
+            d=${d%/}; n=$((n+1))
+            # el ctime no se conserva con -a, así que marca la última vez que rsync escribió algo
+            t=$(find "$d" -printf '%C@\n' 2>/dev/null | sort -rn | head -n 1)
+            printf "%-10s %-17s %-9s %s\n" "$(tam "$(du -sb "$d" | cut -f1)")" \
+                "$(date -d "@${t%.*}" '+%d/%m/%Y %H:%M')" "$(find "$d" -type f | wc -l)" "${d#"$carpeta"/}"
+        done
+        (( n )) || echo "No hay respaldos rsync en $carpeta/rsync"
     } > "$TMP/resp.txt"
     ver_archivo "Respaldos en $carpeta" "$TMP/resp.txt"
 }
