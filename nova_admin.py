@@ -1773,16 +1773,75 @@ def mon_archivos():
         interactivo(["less", arch])
 
 
+def reparar_nagios():
+    """Diagnostica y corrige las causas comunes por las que nagios.service no arranca."""
+    console.rule(f"[bold {ACENTO}]🔧 Reparando Nagios[/]")
+    # 1) Configuración válida
+    c, s, e = ejecutar(["nagios", "-v", "/etc/nagios/nagios.cfg"])
+    if c != 0:
+        error("La configuración de Nagios tiene errores:")
+        for l in (s + e).splitlines():
+            if "Error" in l or "error" in l:
+                console.print("    " + escape(l))
+        return False
+    info("Configuración de Nagios: [green]válida[/]")
+    # 2) Carpetas de trabajo con el dueño correcto
+    for carpeta, dueno, modo in [("/var/run/nagios", "nagios:nagios", 0o775),
+                                 ("/var/log/nagios", "nagios:nagios", 0o775),
+                                 ("/var/log/nagios/archives", "nagios:nagios", 0o775),
+                                 ("/var/spool/nagios", "nagios:nagios", 0o775),
+                                 ("/var/spool/nagios/checkresults", "nagios:nagios", 0o775),
+                                 ("/var/spool/nagios/cmd", "nagios:apache", 0o2775)]:
+        os.makedirs(carpeta, exist_ok=True)
+        ejecutar(["chown", dueno, carpeta])
+        os.chmod(carpeta, modo)
+    with open("/etc/tmpfiles.d/nagios-nova.conf", "w") as f:
+        f.write("d /run/nagios 0775 nagios nagios -\n")
+    info("Carpetas de Nagios: [green]permisos corregidos[/]")
+    # 3) SELinux: dejar a Nagios en modo permisivo (solo a Nagios, no a todo el sistema)
+    _, modo_se, _ = ejecutar(["getenforce"])
+    if modo_se.strip() == "Enforcing":
+        ejecutar(["restorecon", "-R", "/var/run/nagios", "/var/log/nagios", "/var/spool/nagios"])
+        ejecutar(["setsebool", "-P", "httpd_can_network_connect", "on"])
+        if not existe("semanage"):
+            with console.status("Instalando herramientas de SELinux (semanage)..."):
+                ejecutar(["dnf", "install", "-y", "policycoreutils-python-utils"])
+        for dominio in ("nagios_t", "nagios_system_plugin_t", "nagios_services_plugin_t",
+                        "nagios_unconfined_plugin_t", "httpd_nagios_script_t"):
+            ejecutar(["semanage", "permissive", "-a", dominio])
+        info("SELinux: [green]Nagios en modo permisivo[/]")
+    # 4) Reintentar
+    ejecutar(["systemctl", "reset-failed", "nagios"])
+    c, _, e = ejecutar(["systemctl", "enable", "--now", "nagios"])
+    if c == 0:
+        ok("Nagios arrancó correctamente.")
+        return True
+    if modo_se.strip() == "Enforcing" and confirmar(
+            "Sigue sin arrancar. ¿Poner SELinux en modo permisivo temporal (hasta reiniciar) y reintentar?", True):
+        ejecutar(["setenforce", "0"])
+        ejecutar(["systemctl", "reset-failed", "nagios"])
+        if ejecutar(["systemctl", "start", "nagios"])[0] == 0:
+            ok("Nagios arrancó (SELinux en permisivo hasta el próximo reinicio).")
+            return True
+    error("Nagios sigue sin arrancar. Estos son los últimos mensajes del servicio:")
+    en_vivo(["journalctl", "-u", "nagios", "-n", "25", "--no-pager"], "journalctl -u nagios", largo=False)
+    return False
+
+
 def mon_nagios():
     console.print(Panel("Nagios vigila servicios y equipos de la red (HTTP, SSH, carga, disco, ping...)\n"
                         "y muestra alertas en una página web.\n\n"
-                        "Usuario: [bold]nagiosadmin[/]   Contraseña: la que definiste en instalar_servidor.sh",
-                        title="Nagios Core", border_style=COLOR))
-    if asegurar_servicios(["httpd", "nagios"]):
+                        "Usuario: [bold]nagiosadmin[/]   Contraseña: la que definiste en instalar_servidor.sh "
+                        "(por defecto nova2026)", title="Nagios Core", border_style=COLOR))
+    if not existe("nagios"):
+        aviso("Nagios no está instalado. Ejecuta: sudo bash instalar_servidor.sh nagios")
+        return
+    listo = asegurar_servicios(["httpd", "nagios"])
+    if not listo:
+        listo = reparar_nagios()
+    if listo:
         registrar("NAGIOS abierto")
         abrir_navegador("http://localhost/nagios")
-    else:
-        aviso("Ejecuta primero: sudo bash instalar_servidor.sh nagios")
 
 
 def mon_cacti():

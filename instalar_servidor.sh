@@ -64,13 +64,26 @@ instalar_nagios() {
     chown root:apache /etc/nagios/passwd
     chmod 640 /etc/nagios/passwd
 
-    # SELinux: permitir que Apache ejecute los CGI de Nagios
-    if command -v setsebool >/dev/null; then
+    # Carpetas de trabajo de Nagios con el dueño correcto
+    mkdir -p /var/run/nagios /var/log/nagios/archives /var/spool/nagios/checkresults /var/spool/nagios/cmd
+    chown -R nagios:nagios /var/run/nagios /var/log/nagios /var/spool/nagios
+    chown nagios:apache /var/spool/nagios/cmd && chmod 2775 /var/spool/nagios/cmd
+    echo "d /run/nagios 0775 nagios nagios -" > /etc/tmpfiles.d/nagios-nova.conf
+
+    # SELinux: permitir Apache y dejar solo a Nagios en modo permisivo
+    if command -v getenforce >/dev/null && [ "$(getenforce)" = "Enforcing" ]; then
+        dnf install -y policycoreutils-python-utils
         setsebool -P httpd_can_network_connect on 2>/dev/null || true
+        restorecon -R /var/run/nagios /var/log/nagios /var/spool/nagios 2>/dev/null || true
+        for d in nagios_t nagios_system_plugin_t nagios_services_plugin_t \
+                 nagios_unconfined_plugin_t httpd_nagios_script_t; do
+            semanage permissive -a "$d" 2>/dev/null || true
+        done
     fi
 
     nagios -v /etc/nagios/nagios.cfg >/dev/null && bien "Configuración de Nagios válida"
-    systemctl enable --now httpd nagios
+    systemctl reset-failed nagios 2>/dev/null
+    systemctl enable --now httpd nagios || journalctl -u nagios -n 20 --no-pager
     abrir_http
     bien "Nagios listo en  http://localhost/nagios  (usuario: nagiosadmin)"
 }
