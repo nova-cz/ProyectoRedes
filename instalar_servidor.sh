@@ -64,6 +64,10 @@ instalar_nagios() {
     chown root:apache /etc/nagios/passwd
     chmod 640 /etc/nagios/passwd
 
+    # El usuario 'nagios' debe poder leer su configuración
+    chgrp -R nagios /etc/nagios && chmod -R g+rX /etc/nagios
+    restorecon -R /etc/nagios 2>/dev/null || true
+
     # Carpetas de trabajo de Nagios con el dueño correcto
     mkdir -p /var/run/nagios /var/log/nagios/archives /var/spool/nagios/checkresults /var/spool/nagios/cmd
     chown -R nagios:nagios /var/run/nagios /var/log/nagios /var/spool/nagios

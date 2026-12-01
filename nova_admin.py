@@ -1776,6 +1776,11 @@ def mon_archivos():
 def reparar_nagios():
     """Diagnostica y corrige las causas comunes por las que nagios.service no arranca."""
     console.rule(f"[bold {ACENTO}]🔧 Reparando Nagios[/]")
+    # 0) El usuario 'nagios' debe poder leer su configuración (/etc/nagios)
+    ejecutar(["chgrp", "-R", "nagios", "/etc/nagios"])
+    ejecutar(["chmod", "-R", "g+rX", "/etc/nagios"])
+    ejecutar(["restorecon", "-R", "/etc/nagios"])
+    info("Permisos de lectura de /etc/nagios: [green]corregidos[/]")
     # 1) Configuración válida
     c, s, e = ejecutar(["nagios", "-v", "/etc/nagios/nagios.cfg"])
     if c != 0:
