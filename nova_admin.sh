@@ -775,11 +775,22 @@ at_programar() {
 # ═════════════════════════════════════════════════════════════════════════════
 #  3. RESPALDO DE LA INFORMACIÓN
 # ═════════════════════════════════════════════════════════════════════════════
+# Si la carpeta de origen no existe: explica y, si es la de la planta, ofrece crearla
+origen_no_existe() {
+    if [[ $1 == "$DIR_PLANTA"* ]]; then
+        sino "Carpeta no encontrada" "La carpeta $1 no existe todavía.\n\n$DIR_PLANTA se crea con:\nGestión -> Inicializar estructura de la planta.\n\n¿Crearla ahora?" \
+            && inicializar_planta && [[ -d $1 ]] && return 0
+    else
+        msg "Error" "La carpeta $1 no existe.\nRevisa la ruta (ej. /home o /etc)."
+    fi
+    return 1
+}
+
 pedir_origen_destino() {   # deja el resultado en ORIGEN y DESTINO
     local def=$DIR_PLANTA; [[ -d $def ]] || def=/home
     ORIGEN=$(entrada "Respaldo" "¿Qué carpeta vas a respaldar?" "$def") || return 1
     ORIGEN=$(realpath -m "$ORIGEN")
-    [[ -d $ORIGEN ]] || { msg "Error" "La carpeta $ORIGEN no existe."; return 1; }
+    [[ -d $ORIGEN ]] || origen_no_existe "$ORIGEN" || return 1
     DESTINO=$(entrada "Respaldo" "¿En qué ruta se depositará el respaldo?" "$DIR_RESPALDOS") || return 1
     DESTINO=$(realpath -m "$DESTINO")
     [[ $DESTINO == "$ORIGEN" || $DESTINO == "$ORIGEN"/* ]] && { msg "Error" "El destino no puede estar dentro de la carpeta que respaldas."; return 1; }
@@ -836,7 +847,7 @@ respaldo_rsync() {
     msg "rsync" "rsync sincroniza carpetas: la primera vez copia todo\ny después solo los cambios.\n\nEl destino puede ser local o remoto (usuario@servidor:/ruta)."
     origen=$(entrada "rsync" "¿Qué carpeta vas a respaldar?" "$DIR_PLANTA") || return
     origen=$(realpath -m "$origen")
-    [[ -d $origen ]] || { msg "Error" "La carpeta no existe."; return; }
+    [[ -d $origen ]] || origen_no_existe "$origen" || return
     remoto=$(menu "rsync" "¿Destino local o en otro servidor?" local "Local (disco, USB, otra carpeta)" ssh "Remoto por SSH") || return
     if [[ $remoto == ssh ]]; then
         destino=$(pedir_validado "rsync" "Destino remoto (usuario@ip:/ruta):" "" '^[^@ ]+@[^: ]+:.+' "Formato usuario@ip:/ruta") || return
