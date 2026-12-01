@@ -855,11 +855,18 @@ respaldo_rsync() {
         destino=$(entrada "rsync" "¿En qué ruta se depositará?" "$DIR_RESPALDOS/rsync") || return
         mkdir -p "$destino"
     fi
-    sel=$(casillas "rsync" "Opciones:" \
-        --delete  "Modo espejo: borra en destino lo que ya no existe en origen" off \
-        -z        "Comprimir durante la transferencia" "$([[ $remoto == ssh ]] && echo on || echo off)" \
-        --dry-run "Simulación: mostrar qué haría sin copiar" off) || return
-    while read -r c; do [[ -n $c ]] && opciones+=("$c"); done <<<"$sel"
+    # (los nombres de las casillas no pueden empezar con "-" porque dialog los toma como sus opciones)
+    sel=$(casillas "rsync" "Opciones (puedes no marcar ninguna):" \
+        espejo    "Modo espejo (--delete): borra en destino lo que ya no está en origen" off \
+        comprimir "Comprimir durante la transferencia (-z)" "$([[ $remoto == ssh ]] && echo on || echo off)" \
+        simular   "Simulación (--dry-run): muestra qué haría sin copiar" off) || return
+    while read -r c; do
+        case $c in
+            espejo)    opciones+=(--delete) ;;
+            comprimir) opciones+=(-z) ;;
+            simular)   opciones+=(--dry-run) ;;
+        esac
+    done <<<"$sel"
     en_vivo "Sincronizando con rsync" rsync -avh --stats "${opciones[@]}" "${origen%/}" "${destino%/}/"
     c=$?
     if (( c == 0 )); then registrar "RESPALDO rsync $origen -> $destino ${opciones[*]}"; msg "Listo" "\Z2✔ Sincronización completada en $destino\Zn"
@@ -1150,16 +1157,17 @@ mon_nmap() {
     existe nmap || { msg "Error" "nmap no está instalado (dnf install nmap)."; return; }
     objetivo=$(entrada "Nmap" "Objetivo (IP, rango o red):" "$(red_local)") || return
     tipo=$(menu "Nmap" "Tipo de escaneo:" \
-        "-sn" "Descubrir equipos conectados en la red" \
-        "-F"  "Puertos más comunes" \
-        "-sV" "Servicios y versiones" \
-        "-O"  "Detectar sistema operativo" \
-        "-A"  "Escaneo completo y agresivo") || return
+        equipos   "Descubrir equipos conectados en la red (-sn)" \
+        puertos   "Puertos más comunes (-F)" \
+        servicios "Servicios y versiones (-sV)" \
+        sistema   "Detectar sistema operativo (-O)" \
+        completo  "Escaneo completo y agresivo (-A)") || return
     case $tipo in
-        -sV) opciones=(-sV --top-ports 200) ;;
-        -O)  opciones=(-O --osscan-guess) ;;
-        -A)  opciones=(-A -T4) ;;
-        *)   opciones=("$tipo") ;;
+        equipos)   opciones=(-sn) ;;
+        puertos)   opciones=(-F) ;;
+        servicios) opciones=(-sV --top-ports 200) ;;
+        sistema)   opciones=(-O --osscan-guess) ;;
+        completo)  opciones=(-A -T4) ;;
     esac
     if sino "Nmap" "¿Guardar el resultado en un archivo?"; then
         arch=$(entrada "Nmap" "Ruta del archivo:" "$(archivo_mon nmap txt)") || return
