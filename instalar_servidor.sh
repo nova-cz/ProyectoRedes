@@ -33,14 +33,12 @@ instalar_base() {
     dnf config-manager --set-enabled crb 2>/dev/null || true
 
     paso "Instalando herramientas de administración, respaldo y monitoreo"
-    dnf install -y python3 python3-pip cronie at rsync tar gzip bzip2 xfsdump psmisc \
+    dnf install -y dialog cronie at rsync tar gzip bzip2 xfsdump psmisc \
                    nmap iftop htop wireshark wireshark-cli util-linux
     dnf install -y xhost 2>/dev/null || dnf install -y xorg-x11-server-utils 2>/dev/null || true
     dnf install -y dump 2>/dev/null \
         || alerta "El paquete 'dump' (para ext4) no está disponible; en XFS se usa xfsdump (ya instalado)."
 
-    paso "Instalando librerías de Python para el menú (rich, questionary)"
-    pip3 install --upgrade rich questionary
 
     paso "Activando servicios cron y at"
     systemctl enable --now crond atd
@@ -220,4 +218,4 @@ case "${1:-todo}" in
 esac
 
 echo -e "\n\e[1;32m════ Instalación terminada ════\e[0m"
-echo "Ejecuta el menú con:   sudo python3 nova_admin.py"
+echo "Ejecuta el menú con:   sudo bash nova_admin.sh"
