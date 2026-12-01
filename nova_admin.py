@@ -1804,9 +1804,13 @@ def reparar_nagios():
         if not existe("semanage"):
             with console.status("Instalando herramientas de SELinux (semanage)..."):
                 ejecutar(["dnf", "install", "-y", "policycoreutils-python-utils"])
-        for dominio in ("nagios_t", "nagios_system_plugin_t", "nagios_services_plugin_t",
-                        "nagios_unconfined_plugin_t", "httpd_nagios_script_t"):
-            ejecutar(["semanage", "permissive", "-a", dominio])
+        _, ya, _ = ejecutar(["semanage", "permissive", "-l"])
+        with console.status("[bold]Configurando SELinux para Nagios (la primera vez tarda 1-3 minutos)...",
+                            spinner="dots"):
+            for dominio in ("nagios_t", "nagios_system_plugin_t", "nagios_services_plugin_t",
+                            "nagios_unconfined_plugin_t", "httpd_nagios_script_t"):
+                if dominio not in ya:
+                    ejecutar(["semanage", "permissive", "-a", dominio])
         info("SELinux: [green]Nagios en modo permisivo[/]")
     # 4) Revisar la configuración ya con los permisos corregidos
     c, s, e = ejecutar(["nagios", "-v", "/etc/nagios/nagios.cfg"])
