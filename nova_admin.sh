@@ -574,15 +574,30 @@ elegir_usuario_cron() {
 }
 
 # Lista las tareas del crontab: numero_linea|horario|comando|descripcion
+# Lista las tareas del crontab: numero_linea|horario|comando|titulo
 cron_entradas() {
     crontab -l -u "$1" 2>/dev/null | awk '
-        /^# ADR \|/ { d = substr($0, 8); next }
+        /^# ADR \|/ {
+            desc = substr($0, 8)
+            sub(/^ +/, "", desc)
+            split(desc, partes, " \\| ")
+            d = partes[1]
+            next
+        }
         /^[[:space:]]*#/ || NF == 0 || /^[A-Z_]+=/ { d = ""; next }
         {
             if ($1 ~ /^@/) { h = $1; $1 = "" }
             else { h = $1" "$2" "$3" "$4" "$5; for (i = 1; i <= 5; i++) $i = "" }
             c = $0; sub(/^ +/, "", c)
-            print NR "|" h "|" c "|" d; d = ""
+            titulo = d
+            if (titulo == "") {
+                cmd_tmp = c
+                sub(/ .*/, "", cmd_tmp)
+                n_partes = split(cmd_tmp, ruta, "/")
+                titulo = (n_partes > 0 && ruta[n_partes] != "") ? ruta[n_partes] : cmd_tmp
+            }
+            print NR "|" h "|" c "|" titulo
+            d = ""
         }'
 }
 
@@ -591,12 +606,12 @@ cron_listar() {
     u=$(elegir_usuario_cron) || return
     lineas=$(cron_entradas "$u")
     {
-        printf "%-3s %-15s %-34s %s\n" "#" HORARIO TAREA COMANDO
-        printf '%.0s─' {1..110}; echo
+        printf "%-3s %-15s %-42s %s\n" "#" HORARIO TAREA COMANDO
+        printf '%.0s─' {1..120}; echo
         n=0
         while IFS='|' read -r ln h c d; do
             [[ -z $ln ]] && continue; n=$((n+1))
-            printf "%-3s %-15s %-34.34s %s\n" "$n" "$h" "${d:--}" "$c"
+            printf "%-3s %-15s %-42s %s\n" "$n" "$h" "${d:-Sin título}" "$c"
         done <<<"$lineas"
         (( n )) || echo "Sin tareas programadas"
         echo; echo "Servicio crond: $(systemctl is-active crond 2>/dev/null)"
@@ -605,7 +620,7 @@ cron_listar() {
     [[ -z $lineas ]] && return
     sino "Cron" "¿Eliminar alguna tarea?" || return
     n=0
-    while IFS='|' read -r ln h c d; do n=$((n+1)); items+=("$ln" "$h  ${c:0:50}"); done <<<"$lineas"
+    while IFS='|' read -r ln h c d; do n=$((n+1)); items+=("$ln" "$h  ${d:-${c:0:40}}"); done <<<"$lineas"
     sel=$(menu "Eliminar tarea" "¿Cuál tarea eliminas?" "${items[@]}") || return
     crontab -l -u "$u" | awk -v L="$sel" 'NR==L-1 && /^# ADR \|/ {next} NR==L {next} {print}' | crontab -u "$u" -
     registrar "CRON eliminado ($u) línea $sel"
