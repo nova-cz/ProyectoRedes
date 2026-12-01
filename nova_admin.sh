@@ -1010,10 +1010,14 @@ panel_en_vivo() {
     leer_cpu() { local _ u n s i w q sq st; read -r _ u n s i w q sq st _ < /proc/stat; echo "$((i+w)) $((u+n+s+i+w+q+sq+st))"; }
     read -r idle1 tot1 <<<"$(leer_cpu)"
     declare -A rxa txa
-    while read -r iface rx1 tx1; do rxa[$iface]=$rx1; txa[$iface]=$tx1; done < <(awk -F'[: ]+' 'NR>2 {print $2, $3, $11}' /proc/net/dev)
+    while read -r iface rx1 tx1; do rxa[$iface]=$rx1; txa[$iface]=$tx1; done < <(awk 'NR>2 {sub(/:/, " "); print $1, $2, $10}' /proc/net/dev)
+    local salir=0
+    trap 'salir=1' INT                      # Ctrl+C también sale del panel
     tput civis; clear
-    while true; do
-        sleep 1
+    while (( ! salir )); do
+        # espera hasta 1 segundo una tecla: q = salir
+        if read -rsn1 -t 1 tecla && [[ $tecla == [qQ] ]]; then break; fi
+        (( salir )) && break
         read -r idle2 tot2 <<<"$(leer_cpu)"
         cpu=$(( (tot2-tot1) > 0 ? 100 - (idle2-idle1)*100/(tot2-tot1) : 0 )); idle1=$idle2; tot1=$tot2
         memt=$(awk '/MemTotal/ {print $2}' /proc/meminfo); mema=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
@@ -1023,7 +1027,7 @@ panel_en_vivo() {
         chis=$(for v in $hist; do c=$(( v * 7 / 100 )); printf '%s' "${BLOQUES[c]}"; done)
         tput cup 0 0
         printf "%s╔══════════════════════════════  %s · MONITOR EN VIVO  ══════════════════════════════╗%s\n" "$NARANJA" "$EMPRESA" "$RESET"
-        printf "   %s%s%s   ·   actualiza cada segundo   ·   presiona %sq%s para salir\033[K\n\n" "$GRIS" "$(date '+%d/%m/%Y %H:%M:%S')" "$RESET" "$NEGRITA" "$RESET"
+        printf "   %s%s%s   ·   actualiza cada segundo   ·   presiona %sq%s o Ctrl+C para salir\033[K\n\n" "$GRIS" "$(date '+%d/%m/%Y %H:%M:%S')" "$RESET" "$NEGRITA" "$RESET"
         printf "   %sCPU       %s %s\033[K\n" "$NEGRITA" "$RESET" "$(barra "$cpu")"
         printf "             %s%s%s\033[K\n" "$AZUL" "$chis" "$RESET"
         printf "   %sRAM       %s %s   %s de %s\033[K\n" "$NEGRITA" "$RESET" "$(barra "$ram")" "$(tam $(( (memt-mema)*1024 )))" "$(tam $((memt*1024)))"
@@ -1034,13 +1038,13 @@ panel_en_vivo() {
             [[ $iface == lo ]] && continue
             printf "   %-12s %12s/s %12s/s\033[K\n" "$iface" "$(tam $(( rx2 - ${rxa[$iface]:-$rx2} )))" "$(tam $(( tx2 - ${txa[$iface]:-$tx2} )))"
             rxa[$iface]=$rx2; txa[$iface]=$tx2
-        done < <(awk -F'[: ]+' 'NR>2 {print $2, $3, $11}' /proc/net/dev)
+        done < <(awk 'NR>2 {sub(/:/, " "); print $1, $2, $10}' /proc/net/dev)
         printf "\n   %s%-8s %-10s %6s %6s  %s%s\033[K\n" "$NARANJA" PID USUARIO %CPU %MEM PROCESO "$RESET"
         ps -eo pid=,user=,pcpu=,pmem=,comm= --sort=-pcpu | head -n 8 | awk '{printf "   %-8s %-10s %6s %6s  %s\033[K\n", $1, $2, $3, $4, $5}'
         tput ed
-        read -rsn1 -t 0.05 tecla && [[ $tecla == [qQ] ]] && break
     done
-    tput cnorm
+    trap ':' INT
+    tput cnorm; clear
 }
 BLOQUES=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
 
