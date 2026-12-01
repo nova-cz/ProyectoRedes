@@ -55,7 +55,9 @@ Se navega con las flechas ↑↓ y Enter. Ctrl+C cancela la operación actual.
    ├─ Panel en vivo (CPU, RAM, disco, red, procesos)
    ├─ Nmap · iftop · Wireshark
    ├─ Nagios (navegador)  ·  Cacti (navegador)
-   └─ Estado de servicios
+   ├─ Estado de servicios
+   ├─ Generar reporte de monitoreo (archivo .txt)
+   └─ Ver archivos de monitoreo guardados
 ```
 
 ## Notas importantes
@@ -73,6 +75,8 @@ Se navega con las flechas ↑↓ y Enter. Ctrl+C cancela la operación actual.
 - **Cacti:** `http://localhost/cacti` · primer acceso `admin` / `admin` y seguir el asistente.
 - Si Nagios o Cacti muestran error de permisos, puede ser SELinux: prueba `sudo setenforce 0`
   y vuelve a cargar la página.
+- Los resultados de Nmap, iftop, Wireshark (.pcap) y el reporte se guardan en
+  `/var/log/planta/monitoreo/`.
 - Todas las acciones quedan registradas en `/var/log/nova_admin.log`.
 - Para cambiar el nombre de la empresa o los departamentos, edita las constantes al inicio de
   `nova_admin.py` (`EMPRESA`, `DEPARTAMENTOS`).

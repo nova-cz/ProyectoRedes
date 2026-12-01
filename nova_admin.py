@@ -54,6 +54,7 @@ DIR_PLANTA = "/srv/planta"
 DIR_RESPALDOS = "/respaldos"
 PUNTO_USB = "/mnt/usb_respaldo"
 LOG = "/var/log/nova_admin.log"
+DIR_MONITOREO = "/var/log/planta/monitoreo"
 UID_MIN = 1000
 
 console = Console(highlight=False)
@@ -1453,10 +1454,25 @@ def red_local():
 
 
 def interfaces():
+    """Interfaces encendidas; primero la que tiene la ruta por defecto (la que sale a la red)."""
     try:
-        return [i for i in sorted(os.listdir("/sys/class/net")) if i != "lo"] or ["lo"]
+        todas = [i for i in sorted(os.listdir("/sys/class/net")) if i != "lo"]
     except OSError:
         return ["eth0"]
+    activas = []
+    for i in todas:
+        try:
+            with open(f"/sys/class/net/{i}/operstate") as f:
+                if f.read().strip() in ("up", "unknown"):
+                    activas.append(i)
+        except OSError:
+            pass
+    _, s, _ = ejecutar(["ip", "route", "show", "default"])
+    principal = s.split()[s.split().index("dev") + 1] if " dev " in f" {s} " else None
+    if principal in activas:
+        activas.remove(principal)
+        activas.insert(0, principal)
+    return activas or todas or ["lo"]
 
 
 def leer_cpu():
@@ -1558,6 +1574,28 @@ def panel_en_vivo():
         pass
 
 
+def pedir_archivo(prefijo, ext="txt"):
+    """Pregunta si se guarda el resultado y en qué ruta. Regresa la ruta o None."""
+    if not confirmar("¿Guardar el resultado en un archivo?", True):
+        return None
+    sugerido = os.path.join(DIR_MONITOREO, f"{prefijo}_{dt.datetime.now():%Y%m%d_%H%M%S}.{ext}")
+    arch = os.path.abspath(pregunta("Ruta del archivo:", sugerido))
+    os.makedirs(os.path.dirname(arch), exist_ok=True)
+    return arch
+
+
+def archivo_listo(arch):
+    if arch and os.path.exists(arch):
+        registrar(f"ARCHIVO de monitoreo {arch}")
+        ok(f"Resultado guardado en [bold]{escape(arch)}[/] ({tamano(os.path.getsize(arch))})")
+        if arch.endswith((".pcap", ".pcapng")):
+            info(f"Para verlo:  [bold]wireshark {escape(arch)}[/]  o  [bold]tshark -r {escape(arch)}[/]")
+        else:
+            info(f"Para verlo desde la terminal:  [bold]cat {escape(arch)}[/]")
+    elif arch:
+        error("No se generó el archivo.")
+
+
 def mon_nmap():
     if not existe("nmap"):
         error("nmap no está instalado (dnf install nmap).")
@@ -1570,9 +1608,11 @@ def mon_nmap():
         Choice("🖥  Detectar sistema operativo (-O)", value=["-O", "--osscan-guess"]),
         Choice("🛡  Escaneo completo y agresivo (-A)", value=["-A", "-T4"]),
     ])
-    cmd = ["nmap"] + tipo + [objetivo]
+    arch = pedir_archivo("nmap")
+    cmd = ["nmap"] + tipo + [objetivo] + (["-oN", arch] if arch else [])
     registrar(f"NMAP {' '.join(cmd)}")
     en_vivo(cmd, " ".join(cmd))
+    archivo_listo(arch)
 
 
 def mon_iftop():
@@ -1580,32 +1620,157 @@ def mon_iftop():
         error("iftop no está instalado (dnf install epel-release && dnf install iftop).")
         return
     iface = elegir("Interfaz de red a monitorear:", interfaces())
-    console.print(Panel("[bold]Teclas útiles en iftop:[/]  [bold]q[/] salir · [bold]n[/] mostrar IP/nombres · "
-                        "[bold]p[/] puertos · [bold]t[/] modo de vista", border_style=COLOR))
-    time.sleep(1.5)
-    interactivo(["iftop", "-i", iface, "-P"])
+    modo = elegir("¿Cómo quieres usar iftop?", [
+        Choice("📺 En vivo, pantalla completa (interactivo)", value="vivo"),
+        Choice("📝 Medir N segundos y guardar en archivo (modo texto)", value="archivo"),
+    ])
+    if modo == "vivo":
+        console.print(Panel("[bold]Teclas útiles en iftop:[/]  [bold]q[/] salir · [bold]n[/] mostrar IP/nombres · "
+                            "[bold]p[/] puertos · [bold]t[/] modo de vista", border_style=COLOR))
+        time.sleep(1.5)
+        interactivo(["iftop", "-i", iface, "-P"])
+        return
+    seg = pregunta("¿Cuántos segundos medir?", "10", valida_entero(2, 3600))
+    sugerido = os.path.join(DIR_MONITOREO, f"iftop_{iface}_{dt.datetime.now():%Y%m%d_%H%M%S}.txt")
+    arch = os.path.abspath(pregunta("Ruta del archivo:", sugerido))
+    os.makedirs(os.path.dirname(arch), exist_ok=True)
+    cmd = ["iftop", "-i", iface, "-t", "-s", seg, "-P", "-n", "-N"]
+    registrar(f"IFTOP {' '.join(cmd)} > {arch}")
+    with console.status(f"[bold]Midiendo tráfico en {iface} durante {seg} s...", spinner="dots"):
+        c, salida, e = ejecutar(cmd)
+    with open(arch, "w") as f:
+        f.write(f"{EMPRESA} - Tráfico de red con iftop\nInterfaz: {iface}  Duración: {seg} s  "
+                f"Fecha: {dt.datetime.now():%Y-%m-%d %H:%M:%S}\n\n{salida}{e}\n")
+    en_vivo(["cat", arch], arch, largo=False)
+    archivo_listo(arch)
+
+
+def lanzar_wireshark(args):
+    """Abre la ventana de Wireshark en el escritorio del usuario."""
+    u = usuario_grafico()
+    env = entorno_grafico()
+    if u and existe("xhost"):
+        # permite que root abra ventanas en el escritorio del usuario (X11/Wayland)
+        ejecutar(["sudo", "-u", u, "env", f"DISPLAY={env['DISPLAY']}",
+                  f"XDG_RUNTIME_DIR={env.get('XDG_RUNTIME_DIR', '')}", "xhost", "+si:localuser:root"])
+    os.makedirs("/tmp/runtime-root", mode=0o700, exist_ok=True)
+    subprocess.Popen(["wireshark"] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, env={**os.environ, **env, "XDG_RUNTIME_DIR": "/tmp/runtime-root"})
 
 
 def mon_wireshark():
+    grafico = existe("wireshark") and hay_escritorio()
+    if not grafico and not existe("tshark"):
+        error("Wireshark no está instalado (dnf install wireshark wireshark-cli).")
+        return
+    opciones = []
+    if grafico:
+        opciones.append(Choice("🦈 Abrir Wireshark capturando en vivo (ventana)", value="vivo"))
+    opciones += [Choice("💾 Capturar N segundos y guardar en archivo .pcap", value="pcap"),
+                 Choice("📂 Abrir un archivo .pcap guardado", value="abrir")]
+    if not grafico:
+        opciones.append(Choice("📟 Ver paquetes en vivo en la terminal (tshark)", value="tshark"))
+    modo = elegir("¿Qué quieres hacer?", opciones)
+
+    if modo == "abrir":
+        arch = elegir_archivo_guardado((".pcap", ".pcapng"))
+        if grafico:
+            lanzar_wireshark(["-r", arch])
+            ok(f"Wireshark abierto con [bold]{escape(arch)}[/]")
+        else:
+            en_vivo(["sh", "-c", f"tshark -r '{arch}' | head -n 60"], f"Primeros paquetes de {arch}")
+        return
+
     iface = elegir("Interfaz de red a capturar:", interfaces())
-    if existe("wireshark") and hay_escritorio():
-        u = usuario_grafico()
-        env = entorno_grafico()
-        if u and existe("xhost"):
-            # permite que root abra ventanas en el escritorio del usuario (X11/Wayland)
-            ejecutar(["sudo", "-u", u, "env", f"DISPLAY={env['DISPLAY']}",
-                      f"XDG_RUNTIME_DIR={env.get('XDG_RUNTIME_DIR', '')}", "xhost", "+si:localuser:root"])
-        os.makedirs("/tmp/runtime-root", mode=0o700, exist_ok=True)
-        subprocess.Popen(["wireshark", "-i", iface, "-k"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, env={**os.environ, **env, "XDG_RUNTIME_DIR": "/tmp/runtime-root"})
+    if modo == "vivo":
+        lanzar_wireshark(["-i", iface, "-k"])
         registrar(f"WIRESHARK en {iface}")
         ok(f"Wireshark abierto capturando en [bold]{iface}[/] (revisa la ventana del escritorio).")
-    elif existe("tshark"):
-        aviso("Sin escritorio gráfico: se usa tshark (Wireshark en modo texto).")
+        info("Para guardar desde la ventana: botón rojo ■ (detener) → Archivo → Guardar como.")
+    elif modo == "tshark":
         registrar(f"TSHARK en {iface}")
         interactivo(["tshark", "-i", iface, "-c", "2000"])
     else:
-        error("Wireshark no está instalado (dnf install wireshark).")
+        seg = pregunta("¿Cuántos segundos capturar?", "15", valida_entero(2, 3600))
+        sugerido = os.path.join(DIR_MONITOREO, f"captura_{iface}_{dt.datetime.now():%Y%m%d_%H%M%S}.pcap")
+        arch = os.path.abspath(pregunta("Ruta del archivo:", sugerido))
+        os.makedirs(os.path.dirname(arch), exist_ok=True)
+        os.chmod(os.path.dirname(arch), 0o755)
+        info("Mientras captura, genera tráfico (abre una página web o haz ping) para que haya paquetes.")
+        c = en_vivo(["tshark", "-i", iface, "-a", f"duration:{seg}", "-w", arch],
+                    f"tshark capturando {seg} s en {iface}")
+        if c != 0 or not os.path.exists(arch):
+            error("No se pudo capturar (¿está instalado wireshark-cli?).")
+            return
+        os.chmod(arch, 0o644)
+        registrar(f"TSHARK captura {iface} {seg}s -> {arch}")
+        en_vivo(["sh", "-c", f"tshark -r '{arch}' -q -z io,phs | head -n 40"], "Resumen por protocolo",
+                largo=False)
+        archivo_listo(arch)
+        if grafico and confirmar("¿Abrir la captura en Wireshark?", True):
+            lanzar_wireshark(["-r", arch])
+
+
+def mon_reporte():
+    """Genera un archivo de texto con el estado completo del servidor."""
+    sugerido = os.path.join(DIR_MONITOREO, f"reporte_{dt.datetime.now():%Y%m%d_%H%M%S}.txt")
+    arch = os.path.abspath(pregunta("¿Dónde guardar el reporte?", sugerido))
+    os.makedirs(os.path.dirname(arch), exist_ok=True)
+    incluir_nmap = existe("nmap") and confirmar(f"¿Incluir equipos de la red ({red_local()}) con nmap?", True)
+    secciones = [
+        ("Equipo y tiempo encendido", ["sh", "-c", "hostname; uptime"]),
+        ("Memoria RAM", ["free", "-h"]),
+        ("Espacio en disco", ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]),
+        ("Interfaces de red", ["ip", "-br", "addr"]),
+        ("Puertos abiertos (servicios escuchando)", ["ss", "-tuln"]),
+        ("Procesos que más CPU consumen", ["sh", "-c", "ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu | head -n 11"]),
+        ("Usuarios conectados", ["who"]),
+    ]
+    if incluir_nmap:
+        secciones.append(("Equipos encontrados en la red (nmap -sn)", ["nmap", "-sn", "-T4", red_local()]))
+    with console.status("[bold]Generando reporte... (puede tardar unos segundos)", spinner="dots"):
+        lineas = ["=" * 70, f"  {EMPRESA} - REPORTE DE MONITOREO DEL SERVIDOR",
+                  f"  Fecha: {dt.datetime.now():%Y-%m-%d %H:%M:%S}", "=" * 70, ""]
+        for titulo, cmd in secciones:
+            _, s, e = ejecutar(cmd)
+            lineas += [f"── {titulo} " + "─" * max(0, 60 - len(titulo)), (s or e or "(sin datos)").rstrip(), ""]
+        lineas.append("── Servicios " + "─" * 48)
+        for srv in ("crond", "atd", "sshd", "httpd", "nagios", "mariadb", "snmpd", "firewalld"):
+            _, a, _ = ejecutar(["systemctl", "is-active", srv])
+            lineas.append(f"  {srv:<10} {a.strip() or 'no instalado'}")
+        with open(arch, "w") as f:
+            f.write("\n".join(lineas) + "\n")
+    en_vivo(["cat", arch], arch, largo=False)
+    archivo_listo(arch)
+
+
+def elegir_archivo_guardado(extensiones=None):
+    if not os.path.isdir(DIR_MONITOREO):
+        aviso(f"Todavía no hay archivos en {DIR_MONITOREO}")
+        raise Cancelado
+    archivos = [f for f in os.listdir(DIR_MONITOREO) if not extensiones or f.endswith(extensiones)]
+    if not archivos:
+        aviso(f"No hay archivos guardados en {DIR_MONITOREO}")
+        raise Cancelado
+    archivos.sort(key=lambda f: os.path.getmtime(os.path.join(DIR_MONITOREO, f)), reverse=True)
+    nombre = elegir("Selecciona el archivo:", [
+        Choice(f"{f:<48} {tamano(os.path.getsize(os.path.join(DIR_MONITOREO, f))):>9}", value=f)
+        for f in archivos])
+    return os.path.join(DIR_MONITOREO, nombre)
+
+
+def mon_archivos():
+    arch = elegir_archivo_guardado()
+    if arch.endswith((".pcap", ".pcapng")):
+        if existe("wireshark") and hay_escritorio() and confirmar("¿Abrir en Wireshark?", True):
+            lanzar_wireshark(["-r", arch])
+            ok("Wireshark abierto.")
+        else:
+            en_vivo(["sh", "-c", f"tshark -r '{arch}' | head -n 60"], f"Primeros paquetes de {arch}")
+    else:
+        info("Se abre con 'less': flechas para moverte, [bold]q[/] para salir.")
+        time.sleep(1)
+        interactivo(["less", arch])
 
 
 def mon_nagios():
@@ -1701,6 +1866,8 @@ def menu_seguridad():
         ("🛰  Nagios · monitoreo de servicios (web)", mon_nagios),
         ("📈 Cacti  · gráficas de rendimiento (web)", mon_cacti),
         ("🩺 Estado de servicios", mon_servicios),
+        ("📝 Generar reporte de monitoreo (archivo)", mon_reporte),
+        ("📂 Ver archivos de monitoreo guardados", mon_archivos),
     ], "Monitoreo en tiempo real de la red y el servidor")
 
 
