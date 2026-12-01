@@ -68,6 +68,11 @@ instalar_nagios() {
     chgrp -R nagios /etc/nagios && chmod -R g+rX /etc/nagios
     restorecon -R /etc/nagios 2>/dev/null || true
 
+    # Apache debe leer el archivo de contraseñas y la configuración de Nagios
+    chown root:apache /etc/nagios/passwd && chmod 640 /etc/nagios/passwd
+    usermod -aG nagios apache
+    systemctl enable --now php-fpm 2>/dev/null || true
+
     # Carpetas de trabajo de Nagios con el dueño correcto
     mkdir -p /var/run/nagios /var/log/nagios/archives /var/spool/nagios/checkresults /var/spool/nagios/cmd
     chown -R nagios:nagios /var/run/nagios /var/log/nagios /var/spool/nagios
@@ -89,6 +94,7 @@ instalar_nagios() {
     nagios -v /etc/nagios/nagios.cfg >/dev/null && bien "Configuración de Nagios válida"
     systemctl reset-failed nagios 2>/dev/null
     systemctl enable --now httpd nagios || journalctl -u nagios -n 20 --no-pager
+    systemctl restart httpd
     abrir_http
     bien "Nagios listo en  http://localhost/nagios  (usuario: nagiosadmin)"
 }

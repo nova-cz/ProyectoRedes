@@ -1773,6 +1773,15 @@ def mon_archivos():
         interactivo(["less", arch])
 
 
+def permisos_web_nagios():
+    """Apache necesita leer el archivo de contraseñas y la configuración de las páginas de Nagios."""
+    if os.path.exists("/etc/nagios/passwd"):
+        ejecutar(["chown", "root:apache", "/etc/nagios/passwd"])
+        os.chmod("/etc/nagios/passwd", 0o640)
+    ejecutar(["usermod", "-aG", "nagios", "apache"])
+    ejecutar(["systemctl", "enable", "--now", "php-fpm"])
+
+
 def reparar_nagios():
     """Diagnostica y corrige las causas comunes por las que nagios.service no arranca."""
     console.rule(f"[bold {ACENTO}]🔧 Reparando Nagios[/]")
@@ -1851,6 +1860,9 @@ def mon_nagios():
     if not listo:
         listo = reparar_nagios()
     if listo:
+        permisos_web_nagios()
+        ejecutar(["systemctl", "restart", "httpd"])
+        info("Página web de Nagios: [green]permisos de Apache listos[/]")
         registrar("NAGIOS abierto")
         abrir_navegador("http://localhost/nagios")
 
