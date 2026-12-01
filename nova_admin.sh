@@ -573,8 +573,8 @@ elegir_usuario_cron() {
     menu "Crontab" "¿Crontab de qué usuario?" "${items[@]}"
 }
 
-# Lista las tareas del crontab: numero_linea|horario|comando|descripcion
 # Lista las tareas del crontab: numero_linea|horario|comando|titulo
+# (título = el que se escribió con el menú en la línea "# ADR | título | ..."; vacío si no tiene)
 cron_entradas() {
     crontab -l -u "$1" 2>/dev/null | awk '
         /^# ADR \|/ {
@@ -589,42 +589,96 @@ cron_entradas() {
             if ($1 ~ /^@/) { h = $1; $1 = "" }
             else { h = $1" "$2" "$3" "$4" "$5; for (i = 1; i <= 5; i++) $i = "" }
             c = $0; sub(/^ +/, "", c)
-            titulo = d
-            if (titulo == "") {
-                cmd_tmp = c
-                sub(/ .*/, "", cmd_tmp)
-                n_partes = split(cmd_tmp, ruta, "/")
-                titulo = (n_partes > 0 && ruta[n_partes] != "") ? ruta[n_partes] : cmd_tmp
-            }
-            print NR "|" h "|" c "|" titulo
+            print NR "|" h "|" c "|" d
             d = ""
         }'
 }
 
+# Título automático para tareas sin título: revisa el comando y, si es un script, su contenido
+titulo_auto() {
+    local cmd=$1 prog contenido
+    prog=${cmd%% *}
+    contenido=$cmd
+    [[ -f $prog ]] && contenido+=$'\n'"$(head -n 60 "$prog" 2>/dev/null)"
+    if   grep -qE 'tar +-?[a-zA-Z]*c[a-zA-Z]*z|tar .*--gzip|\.tar\.gz|\.tgz' <<<"$contenido"; then echo "Respaldo con tar + gzip"
+    elif grep -qE 'tar +-?[a-zA-Z]*c[a-zA-Z]*j|tar .*--bzip2|\.tar\.bz2' <<<"$contenido"; then echo "Respaldo con tar + bzip2"
+    elif grep -qE '(^|[ /])tar ' <<<"$contenido";      then echo "Respaldo con tar"
+    elif grep -qE '(^|[ /])rsync ' <<<"$contenido";    then echo "Sincronización con rsync"
+    elif grep -qE '(^|[ /])(xfsdump|dump) ' <<<"$contenido"; then echo "Respaldo con dump"
+    elif grep -qE 'find .*-delete|(^|[ /])rm ' <<<"$contenido"; then echo "Limpieza de archivos"
+    elif grep -qE '(^|[ /])wall ' <<<"$contenido";     then echo "Aviso a las terminales"
+    elif grep -qE '(dnf|yum) .*(update|upgrade)' <<<"$contenido"; then echo "Actualización del sistema"
+    elif grep -qE 'shutdown|reboot' <<<"$contenido";   then echo "Reinicio del servidor"
+    elif grep -qE 'loadavg|free -|df -' <<<"$contenido"; then echo "Reporte de estado del servidor"
+    else echo "Tarea: $(basename "$prog")"
+    fi
+}
+
+# Traduce el horario de cron a español (30 23 * * * -> diario a las 23:30)
+describir_cron() {
+    local m h dom mes dow hora dias=(dom lun mar mié jue vie sáb dom)
+    [[ $1 == @reboot ]] && { echo "al encender el servidor"; return; }
+    [[ $1 == @* ]] && { echo "${1#@}"; return; }
+    read -r m h dom mes dow <<<"$1"
+    [[ $m =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]] && printf -v hora "%02d:%02d" "$((10#$h))" "$((10#$m))"
+    if   [[ $m == \*/* && $h == \* && $dom == \* && $mes == \* && $dow == \* ]]; then echo "cada ${m#*/} minutos"
+    elif [[ $m =~ ^[0-9]+$ && $h == \* && $dom$mes$dow == '***' ]];           then echo "cada hora (minuto $m)"
+    elif [[ -n $hora && $dom$mes$dow == '***' ]];                               then echo "diario a las $hora"
+    elif [[ -n $hora && $dom$mes == '**' && $dow == 1-5 ]];                     then echo "lun a vie a las $hora"
+    elif [[ -n $hora && $dom$mes == '**' && $dow == 1-6 ]];                     then echo "lun a sáb a las $hora"
+    elif [[ -n $hora && $dom$mes == '**' && $dow =~ ^[0-7]$ ]];                 then echo "cada ${dias[dow]} a las $hora"
+    elif [[ -n $hora && $dom =~ ^[0-9]+$ && $mes == \* && $dow == \* ]];        then echo "día $dom de cada mes, $hora"
+    elif [[ -n $hora && $dom =~ ^[0-9]+$ && $mes =~ ^[0-9]+$ && $dow == \* ]];  then printf "el %d/%02d a las %s\n" "$dom" "$((10#$mes))" "$hora"
+    else echo "$1"
+    fi
+}
+
 cron_listar() {
-    local u lineas n ln h c d items=() sel
+    local u lineas n ln h c d items=() sel titulo
     u=$(elegir_usuario_cron) || return
     lineas=$(cron_entradas "$u")
     {
-        printf "%-3s %-15s %-42s %s\n" "#" HORARIO TAREA COMANDO
-        printf '%.0s─' {1..120}; echo
+        printf "%-3s %-15s %-24s %-32s %s\n" "#" HORARIO "CUÁNDO" TAREA COMANDO
+        printf '%.0s─' {1..125}; echo
         n=0
         while IFS='|' read -r ln h c d; do
             [[ -z $ln ]] && continue; n=$((n+1))
-            printf "%-3s %-15s %-42s %s\n" "$n" "$h" "${d:-Sin título}" "$c"
+            titulo=${d:-$(titulo_auto "$c")*}
+            printf "%-3s %-15s %-24s %-32.32s %s\n" "$n" "$h" "$(describir_cron "$h")" "$titulo" "$c"
         done <<<"$lineas"
         (( n )) || echo "Sin tareas programadas"
-        echo; echo "Servicio crond: $(systemctl is-active crond 2>/dev/null)"
+        echo; echo "* = título automático (la tarea no tiene título). Para ponerle uno: Cron · Poner título a una tarea"
+        echo "Servicio crond: $(systemctl is-active crond 2>/dev/null)"
     } > "$TMP/cron.txt"
     ver_archivo "Tareas cron de $u   (crontab -l -u $u)" "$TMP/cron.txt"
     [[ -z $lineas ]] && return
     sino "Cron" "¿Eliminar alguna tarea?" || return
-    n=0
-    while IFS='|' read -r ln h c d; do n=$((n+1)); items+=("$ln" "$h  ${d:-${c:0:40}}"); done <<<"$lineas"
+    while IFS='|' read -r ln h c d; do items+=("$ln" "$h  ${d:-$(titulo_auto "$c")}"); done <<<"$lineas"
     sel=$(menu "Eliminar tarea" "¿Cuál tarea eliminas?" "${items[@]}") || return
     crontab -l -u "$u" | awk -v L="$sel" 'NR==L-1 && /^# ADR \|/ {next} NR==L {next} {print}' | crontab -u "$u" -
     registrar "CRON eliminado ($u) línea $sel"
     msg "Listo" "\Z2✔ Tarea eliminada.\Zn"
+}
+
+# Pone o cambia el título de una tarea (escribe la línea "# ADR | título | cuándo" arriba de ella)
+cron_titulo() {
+    local u lineas ln h c d items=() sel titulo actual
+    u=$(elegir_usuario_cron) || return
+    lineas=$(cron_entradas "$u")
+    [[ -z $lineas ]] && { msg "Cron" "El usuario $u no tiene tareas programadas."; return; }
+    while IFS='|' read -r ln h c d; do
+        items+=("$ln" "$h  ${d:-[sin título]}  ${c:0:40}")
+    done <<<"$lineas"
+    sel=$(menu "Poner título" "¿A qué tarea le pones título?" "${items[@]}") || return
+    IFS='|' read -r ln h c d <<<"$(grep "^$sel|" <<<"$lineas")"
+    actual=${d:-$(titulo_auto "$c")}
+    titulo=$(pedir_validado "Poner título" "Tarea: $c\nCuándo: $(describir_cron "$h")\n\nTítulo de la tarea:" "$actual" '^[^|]+$' "Escribe un título (sin el carácter |).") || return
+    crontab -l -u "$u" | awk -v L="$sel" -v T="# ADR | $titulo | $(describir_cron "$h")" '
+        NR == L-1 && /^# ADR \|/ { next }
+        NR == L { print T }
+        { print }' | crontab -u "$u" -
+    registrar "CRON título ($u) línea $sel: $titulo"
+    msg "Listo" "\Z2✔ Título guardado:\Zn $titulo\n\nSe agregó al crontab de $u la línea:\n# ADR | $titulo | $(describir_cron "$h")"
 }
 
 cron_programar() {
@@ -1350,9 +1404,9 @@ menu_gestion() {
 menu_tareas() {
     local op
     while op=$(menu "Automatización de tareas" "Cron = tareas repetitivas · At = tareas de una sola vez" \
-        1 "Cron · Listar tareas" 2 "Cron · Programar tarea" 3 "Cron · Instalar 2 tareas de ejemplo" \
-        4 "At · Listar tareas" 5 "At · Programar tarea"); do
-        case $op in 1) cron_listar ;; 2) cron_programar ;; 3) cron_ejemplos ;; 4) at_listar ;; 5) at_programar ;; esac
+        1 "Cron · Listar tareas" 2 "Cron · Programar tarea" 3 "Cron · Poner título a una tarea" \
+        4 "Cron · Instalar 2 tareas de ejemplo" 5 "At · Listar tareas" 6 "At · Programar tarea"); do
+        case $op in 1) cron_listar ;; 2) cron_programar ;; 3) cron_titulo ;; 4) cron_ejemplos ;; 5) at_listar ;; 6) at_programar ;; esac
     done
 }
 
