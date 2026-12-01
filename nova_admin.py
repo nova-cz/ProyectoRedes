@@ -1871,11 +1871,15 @@ def mon_cacti():
     console.print(Panel("Cacti genera gráficas históricas (tráfico de red, CPU, memoria) vía SNMP.\n\n"
                         "Primer acceso: usuario [bold]admin[/] contraseña [bold]admin[/] (te pide cambiarla).",
                         title="Cacti", border_style=COLOR))
-    if asegurar_servicios(["mariadb", "snmpd", "httpd"]):
+    if not (os.path.exists("/usr/share/cacti/poller.php") or os.path.exists("/var/www/html/cacti/poller.php")):
+        aviso("Cacti no está instalado. Ejecuta en otra terminal:\n"
+              "    sudo bash ~/ProyectoRedes/instalar_servidor.sh cacti")
+        return
+    if asegurar_servicios(["mariadb", "snmpd", "php-fpm", "httpd"]):
         registrar("CACTI abierto")
         abrir_navegador("http://localhost/cacti")
     else:
-        aviso("Ejecuta primero: sudo bash instalar_servidor.sh cacti")
+        aviso("Algún servicio no arrancó. Ejecuta: sudo bash ~/ProyectoRedes/instalar_servidor.sh cacti")
 
 
 def mon_servicios():
