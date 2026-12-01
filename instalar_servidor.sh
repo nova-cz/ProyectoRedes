@@ -71,6 +71,7 @@ instalar_nagios() {
     # Carpetas de trabajo de Nagios con el dueño correcto
     mkdir -p /var/run/nagios /var/log/nagios/archives /var/spool/nagios/checkresults /var/spool/nagios/cmd
     chown -R nagios:nagios /var/run/nagios /var/log/nagios /var/spool/nagios
+    chmod -R u+rwX,g+rX /var/log/nagios /var/spool/nagios
     chown nagios:apache /var/spool/nagios/cmd && chmod 2775 /var/spool/nagios/cmd
     echo "d /run/nagios 0775 nagios nagios -" > /etc/tmpfiles.d/nagios-nova.conf
 

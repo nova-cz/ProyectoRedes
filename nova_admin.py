@@ -1776,37 +1776,30 @@ def mon_archivos():
 def reparar_nagios():
     """Diagnostica y corrige las causas comunes por las que nagios.service no arranca."""
     console.rule(f"[bold {ACENTO}]🔧 Reparando Nagios[/]")
-    # 0) El usuario 'nagios' debe poder leer su configuración (/etc/nagios)
+    # 1) El usuario 'nagios' debe poder leer su configuración (/etc/nagios)
     ejecutar(["chgrp", "-R", "nagios", "/etc/nagios"])
     ejecutar(["chmod", "-R", "g+rX", "/etc/nagios"])
-    ejecutar(["restorecon", "-R", "/etc/nagios"])
     info("Permisos de lectura de /etc/nagios: [green]corregidos[/]")
-    # 1) Configuración válida
-    c, s, e = ejecutar(["nagios", "-v", "/etc/nagios/nagios.cfg"])
-    if c != 0:
-        error("La configuración de Nagios tiene errores:")
-        for l in (s + e).splitlines():
-            if "Error" in l or "error" in l:
-                console.print("    " + escape(l))
-        return False
-    info("Configuración de Nagios: [green]válida[/]")
-    # 2) Carpetas de trabajo con el dueño correcto
-    for carpeta, dueno, modo in [("/var/run/nagios", "nagios:nagios", 0o775),
-                                 ("/var/log/nagios", "nagios:nagios", 0o775),
-                                 ("/var/log/nagios/archives", "nagios:nagios", 0o775),
-                                 ("/var/spool/nagios", "nagios:nagios", 0o775),
-                                 ("/var/spool/nagios/checkresults", "nagios:nagios", 0o775),
-                                 ("/var/spool/nagios/cmd", "nagios:apache", 0o2775)]:
+    # 2) Carpetas donde Nagios escribe (resultados, logs, estado, comandos)
+    for carpeta in ("/var/spool/nagios", "/var/log/nagios", "/var/lib/nagios", "/var/cache/nagios",
+                    "/var/run/nagios", "/run/nagios"):
+        if os.path.isdir(carpeta):
+            ejecutar(["chown", "-R", "nagios:nagios", carpeta])
+            ejecutar(["chmod", "-R", "u+rwX,g+rX", carpeta])
+    for carpeta in ("/var/spool/nagios/checkresults", "/var/log/nagios/archives", "/var/run/nagios"):
         os.makedirs(carpeta, exist_ok=True)
-        ejecutar(["chown", dueno, carpeta])
-        os.chmod(carpeta, modo)
+        ejecutar(["chown", "nagios:nagios", carpeta])
+        os.chmod(carpeta, 0o775)
+    os.makedirs("/var/spool/nagios/cmd", exist_ok=True)
+    ejecutar(["chown", "nagios:apache", "/var/spool/nagios/cmd"])
+    os.chmod("/var/spool/nagios/cmd", 0o2775)
     with open("/etc/tmpfiles.d/nagios-nova.conf", "w") as f:
         f.write("d /run/nagios 0775 nagios nagios -\n")
-    info("Carpetas de Nagios: [green]permisos corregidos[/]")
-    # 3) SELinux: dejar a Nagios en modo permisivo (solo a Nagios, no a todo el sistema)
+    info("Carpetas de trabajo de Nagios: [green]permisos corregidos[/]")
+    # 3) SELinux: etiquetas correctas y solo Nagios en modo permisivo
     _, modo_se, _ = ejecutar(["getenforce"])
+    ejecutar(["restorecon", "-R", "/etc/nagios", "/var/spool/nagios", "/var/log/nagios", "/var/run/nagios"])
     if modo_se.strip() == "Enforcing":
-        ejecutar(["restorecon", "-R", "/var/run/nagios", "/var/log/nagios", "/var/spool/nagios"])
         ejecutar(["setsebool", "-P", "httpd_can_network_connect", "on"])
         if not existe("semanage"):
             with console.status("Instalando herramientas de SELinux (semanage)..."):
@@ -1815,7 +1808,16 @@ def reparar_nagios():
                         "nagios_unconfined_plugin_t", "httpd_nagios_script_t"):
             ejecutar(["semanage", "permissive", "-a", dominio])
         info("SELinux: [green]Nagios en modo permisivo[/]")
-    # 4) Reintentar
+    # 4) Revisar la configuración ya con los permisos corregidos
+    c, s, e = ejecutar(["nagios", "-v", "/etc/nagios/nagios.cfg"])
+    if c != 0:
+        error("La configuración de Nagios todavía tiene errores:")
+        for l in (s + e).splitlines():
+            if "rror" in l:
+                console.print("    " + escape(l))
+        return False
+    info("Configuración de Nagios: [green]válida (0 errores)[/]")
+    # 5) Arrancar
     ejecutar(["systemctl", "reset-failed", "nagios"])
     c, _, e = ejecutar(["systemctl", "enable", "--now", "nagios"])
     if c == 0:
